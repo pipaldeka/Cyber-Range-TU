@@ -38,3 +38,11 @@ Thumbs.db
 *.tfvars
 !components.auto.tfvars
 
+
+# Private lab state
+.env
+.env.*
+.venv/
+*.sqlite3*
+.pytest_cache/
+*.qcow2

@@ -1,0 +1,18 @@
+# Include the lab source only, excluding local databases and credentials.
+**
+!requirements-lab.txt
+!lab.py
+!core/
+!core/__init__.py
+!core/company.py
+!core/lab_store.py
+!ai/
+!ai/*.py
+!blueteam/
+!blueteam/*.py
+!scoring/
+!scoring/*.py
+!config/
+!config/lab*.yaml
+!static/
+!static/**

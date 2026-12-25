@@ -38,6 +38,8 @@ ai:
   batch_analysis: true  # Analyze multiple events together
 
 scoring:
+  # Raw log matches are unverified. Enable only for legacy demonstrations.
+  trust_log_scores: false
   base_points:
     FLAG_CAPTURE: 200
     STRUTS2_EXPLOIT: 100

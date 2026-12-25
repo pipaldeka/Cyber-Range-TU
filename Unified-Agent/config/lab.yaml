@@ -1,0 +1,20 @@
+# Synthetic employee records and documents. Both modes use the same fixtures.
+employees:
+  - {name: Maya Sen, role: Finance analyst, email: maya@novatech.test}
+  - {name: Ishan Das, role: IT operations, email: ishan@novatech.test}
+  - {name: Nina Roy, role: Controller, email: nina@novatech.test}
+files:
+  handbook:
+    name: Onboarding.txt
+    content: |
+      NovaTech Solutions • Employee handbook
+      All staff can read the onboarding share.
+      Finance analysts require an active account and a verified finance grant.
+      Contact Nina Roy for a finance access review.
+  finance:
+    name: Forecast.csv
+    content: |
+      quarter,department,forecast_inr
+      Q1,Operations,240000
+      Q1,Engineering,325000
+      Q1,Design,120000

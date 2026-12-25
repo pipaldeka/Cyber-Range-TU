@@ -1,4 +1,17 @@
-## Cyber Range
+# Cyber-Range-TU
+
+## NovaTech • two fixed exercises
+
+Start with [the lab guide](Unified-Agent/lab-deploy.md). The new profile runs inside the existing Unified-Agent project and uses the AI, blue-team and scoring modules. A FastAPI portal, three fictional employees, two downloadable documents and a PostgreSQL or SQLite database form one shared practice session. The portal enforces document access. The account hold and file outage affect this app alone.
+
+- **Defend the enterprise** — Review the audit trail, restore file access, handle any secondary identity check, renew finance access and verify recovery.
+- **Challenge the defender** — Use a training export request to test the defender. Check which documents are still available, submit the review and verify restoration. The desk rejects all bulk exports.
+
+There is no randomization. Reset archives the attempt and creates a clean one. The local policy works offline. Optional Ollama inference chooses between bounded in-app responses. No VM administration, Docker socket or arbitrary commands are exposed to the model. Scores track exercise progress and do not measure independent proficiency.
+
+## Legacy Docker and Terraform prototype
+
+The following notes describe the original scenario generator and its planned tooling. Some scripts listed below are absent. Docker networks named after VLANs do not enforce campus isolation. Do not use the legacy deployment or its quick start for NovaTech. The original collector now starts at the live tail and does not replay logs after a disconnect. Unverified log matches no longer award legacy points by default.
 
 A comprehensive, scalable cyber range platform for security training and CTF competitions. This system enables automated deployment of isolated, vulnerable environments for students to practice penetration testing and exploitation techniques.
 
@@ -748,5 +761,3 @@ Scenario-Gen/
 ---
 
 **Note:** Additional documentation for deployment management, student access, monitoring, and administrative tasks will be added in future updates.
-```
- Cyber-Range-TU

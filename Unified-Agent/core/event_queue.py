@@ -5,10 +5,7 @@ High-performance async queue for event processing
 
 import asyncio
 import logging
-from datetime import datetime
 from typing import Dict, Optional, List
-from collections import deque
-import json
 
 logger = logging.getLogger(__name__)
 
@@ -18,7 +15,6 @@ class EventQueue:
         self.queue = asyncio.Queue(maxsize=config['queue']['max_size'])
         self.batch_size = config['queue']['batch_size']
         self.flush_interval = config['queue']['flush_interval']
-        self.processing = True
         
         # Statistics
         self.stats = {
@@ -29,18 +25,19 @@ class EventQueue:
         }
     
     async def put(self, event: Dict):
-        """Add event to queue"""
+        """Apply backpressure when full. Count cancelled pending writes as dropped."""
         try:
             await self.queue.put(event)
             self.stats['events_received'] += 1
-        except asyncio.QueueFull:
-            logger.warning("Queue full, dropping event")
+        except asyncio.CancelledError:
             self.stats['events_dropped'] += 1
+            raise
     
     async def get(self) -> Optional[Dict]:
         """Get single event from queue"""
         try:
             event = await asyncio.wait_for(self.queue.get(), timeout=1.0)
+            self.stats['events_processed'] += 1
             return event
         except asyncio.TimeoutError:
             return None
@@ -87,6 +84,7 @@ class EventQueue:
         while not self.queue.empty():
             try:
                 self.queue.get_nowait()
+                self.stats['events_dropped'] += 1
             except asyncio.QueueEmpty:
                 break
         logger.info("Queue cleared")

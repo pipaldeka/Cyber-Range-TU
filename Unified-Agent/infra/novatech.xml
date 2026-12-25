@@ -1,0 +1,5 @@
+<network>
+  <name>novatech</name>
+  <bridge name="virbr-ntu" stp="on" delay="0"/>
+  <!-- No uplink, IP, DHCP or forwarding. Guests use static addresses. -->
+</network>

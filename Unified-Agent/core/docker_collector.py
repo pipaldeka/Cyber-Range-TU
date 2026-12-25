@@ -1,124 +1,103 @@
-"""
-Docker Log and Stats Collector
-Real-time streaming from Docker API
-"""
+"""Collect live Docker logs and per-interval resource usage."""
 
-import docker
 import asyncio
 import logging
-from datetime import datetime
-from typing import Dict, AsyncGenerator, Optional
-import json
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+from fnmatch import fnmatchcase
+from typing import Dict
+
+import docker
 
 logger = logging.getLogger(__name__)
+
 
 class DockerCollector:
     def __init__(self, config: Dict):
         self.config = config
-        self.client = docker.from_env()
-        self.monitoring = True
-        
+        self.client = None
+        self._stop = asyncio.Event()
+
     def get_monitored_containers(self):
-        """Get containers to monitor based on network filter"""
+        """Run Docker connection and discovery on a worker thread."""
+        if self.client is None:
+            self.client = docker.from_env(timeout=10)
+        patterns = self.config['docker']['monitor_networks']
         containers = []
-        network_filter = self.config['docker']['monitor_networks']
-        
         for container in self.client.containers.list():
-            # Check if container is in monitored networks
-            networks = container.attrs['NetworkSettings']['Networks'].keys()
-            
-            for net in networks:
-                for filter_pattern in network_filter:
-                    if filter_pattern.replace('*', '') in net:
-                        containers.append(container)
-                        break
-        
-        logger.info(f"Monitoring {len(containers)} containers")
+            networks = container.attrs['NetworkSettings']['Networks']
+            if any(fnmatchcase(net, pattern) for net in networks for pattern in patterns):
+                containers.append(container)
         return containers
-    
+
+    def _event(self, container, kind):
+        config = container.attrs.get('Config') or {}
+        labels = config.get('Labels') or {}
+        # Scenario-Gen sets STUDENT_ID. Splitting on "-" alone corrupts IDs
+        # such as "class-a" and attributes events to the wrong student.
+        student = labels.get('tu.student_id') or next(
+            (env.partition('=')[2] for env in config.get('Env') or []
+             if env.startswith('STUDENT_ID=')), None
+        )
+        name = container.name
+        if student:
+            service = name.removesuffix(f'-{student}')
+        else:
+            student = self.extract_student_id(name)
+            service = self.extract_service_name(name)
+        return {
+            'type': kind,
+            'timestamp': datetime.now(timezone.utc).isoformat(),
+            'container_id': container.id[:12],
+            'container_name': name,
+            'student_id': student,
+            'service': labels.get('tu.service') or service,
+        }
+
     async def stream_logs(self, container, event_queue):
-        """Stream logs from a container"""
-        student_id = self.extract_student_id(container.name)
-        
+        """Keep blocking log followers out of the shared asyncio thread pool."""
+        # Reconnecting should not score historical log lines a second time.
+        stream = await asyncio.to_thread(container.logs, stream=True, follow=True, tail=0)
+        loop = asyncio.get_running_loop()
+        reader = ThreadPoolExecutor(max_workers=1, thread_name_prefix='docker-log')
         try:
-            for log_line in container.logs(stream=True, follow=True):
-                if not self.monitoring:
+            lines = iter(stream)
+            while not self._stop.is_set():
+                line = await loop.run_in_executor(reader, next, lines, None)
+                if line is None:
                     break
-                
-                try:
-                    log_text = log_line.decode('utf-8', errors='ignore').strip()
-                    
-                    if not log_text:
-                        continue
-                    
-                    event = {
-                        'type': 'log',
-                        'timestamp': datetime.utcnow().isoformat(),
-                        'container_id': container.id[:12],
-                        'container_name': container.name,
-                        'student_id': student_id,
-                        'service': self.extract_service_name(container.name),
-                        'log': log_text,
-                        'raw': log_line
-                    }
-                    
-                    await event_queue.put(event)
-                    
-                except Exception as e:
-                    logger.error(f"Error processing log line: {e}")
-                    continue
-                    
-        except Exception as e:
-            logger.error(f"Error streaming logs from {container.name}: {e}")
-    
+                # PostgreSQL JSONB also rejects embedded NUL characters.
+                text = line.decode('utf-8', errors='replace').replace('\0', '�').strip()
+                if text:
+                    await event_queue.put({**self._event(container, 'log'), 'log': text})
+        finally:
+            # Close the SDK socket to release a pending read without blocking asyncio.
+            reader.shutdown(wait=False, cancel_futures=True)
+            if hasattr(stream, 'close'):
+                await asyncio.to_thread(stream.close)
+
     async def stream_stats(self, container, event_queue):
-        """Stream stats from a container"""
-        student_id = self.extract_student_id(container.name)
+        """Poll fresh samples instead of sleeping over a buffered stats stream."""
         interval = self.config['docker']['stats_interval']
-        
-        try:
-            for stats in container.stats(stream=True, decode=True):
-                if not self.monitoring:
-                    break
-                
-                try:
-                    cpu_percent = self.calculate_cpu_percent(stats)
-                    memory_usage = stats['memory_stats'].get('usage', 0)
-                    memory_limit = stats['memory_stats'].get('limit', 1)
-                    memory_percent = (memory_usage / memory_limit) * 100 if memory_limit > 0 else 0
-                    
-                    networks = stats.get('networks', {})
-                    network_rx = sum(net.get('rx_bytes', 0) for net in networks.values())
-                    network_tx = sum(net.get('tx_bytes', 0) for net in networks.values())
-                    
-                    event = {
-                        'type': 'stats',
-                        'timestamp': datetime.utcnow().isoformat(),
-                        'container_id': container.id[:12],
-                        'container_name': container.name,
-                        'student_id': student_id,
-                        'service': self.extract_service_name(container.name),
-                        'stats': {
-                            'cpu_percent': round(cpu_percent, 2),
-                            'memory_usage': memory_usage,
-                            'memory_percent': round(memory_percent, 2),
-                            'network_rx_bytes': network_rx,
-                            'network_tx_bytes': network_tx
-                        }
-                    }
-                    
-                    await event_queue.put(event)
-                    
-                    # Sleep before next stats collection
-                    await asyncio.sleep(interval)
-                    
-                except Exception as e:
-                    logger.error(f"Error processing stats: {e}")
-                    continue
-                    
-        except Exception as e:
-            logger.error(f"Error streaming stats from {container.name}: {e}")
-    
+        previous = {}
+        while not self._stop.is_set():
+            stats = await asyncio.to_thread(container.stats, stream=False)
+            memory = stats.get('memory_stats') or {}
+            usage, limit = memory.get('usage', 0), memory.get('limit', 0)
+            sample = {
+                'cpu_percent': round(self.calculate_cpu_percent(stats), 2),
+                'memory_usage': usage,
+                'memory_percent': round(usage / limit * 100, 2) if limit else 0,
+            }
+            # The detector compares transfers in a sample, while Docker returns
+            # cumulative counters. Rebaseline on first observation or reset.
+            for direction in ('rx_bytes', 'tx_bytes'):
+                total = sum(net.get(direction, 0) for net in (stats.get('networks') or {}).values())
+                sample[f'network_{direction}'] = max(0, total - previous.get(direction, total))
+                previous[direction] = total
+            await event_queue.put({**self._event(container, 'stats'), 'stats': sample})
+            await asyncio.sleep(interval)
+
     def calculate_cpu_percent(self, stats: Dict) -> float:
         """Calculate CPU percentage from Docker stats"""
         try:
@@ -146,34 +125,42 @@ class DockerCollector:
         return parts[0] if len(parts) == 2 else container_name
     
     async def start_monitoring(self, event_queue):
-        """Start monitoring all containers"""
-        logger.info("Starting Docker monitoring...")
-        
-        containers = self.get_monitored_containers()
-        
-        # Create tasks for each container
-        tasks = []
-        for container in containers:
-            # Log streaming task
-            tasks.append(asyncio.create_task(
-                self.stream_logs(container, event_queue)
-            ))
-            
-            # Stats streaming task
-            tasks.append(asyncio.create_task(
-                self.stream_stats(container, event_queue)
-            ))
-        
-        logger.info(f"Started {len(tasks)} monitoring tasks")
-        
-        # Wait for all tasks
+        """Reconcile live streams with the currently running containers."""
+        tasks = {}
+        interval = self.config['docker'].get('discovery_interval', 5)
         try:
-            await asyncio.gather(*tasks)
-        except Exception as e:
-            logger.error(f"Error in monitoring tasks: {e}")
-    
-    def stop_monitoring(self):
-        """Stop monitoring"""
-        logger.info("Stopping Docker monitoring...")
-        self.monitoring = False
+            while not self._stop.is_set():
+                try:
+                    containers = await asyncio.to_thread(self.get_monitored_containers)
+                except docker.errors.DockerException:
+                    logger.exception("Docker discovery failed, retrying")
+                else:
+                    wanted = {
+                        (c.id, reader): c for c in containers
+                        for reader in (self.stream_logs, self.stream_stats)
+                    }
+                    for key, task in list(tasks.items()):
+                        if key not in wanted or task.done():
+                            tasks.pop(key)
+                            task.cancel()
+                            result, = await asyncio.gather(task, return_exceptions=True)
+                            if isinstance(result, Exception):
+                                logger.error("Docker stream failed for %s: %s", key[0], result)
+                    for key, container in wanted.items():
+                        if key not in tasks:
+                            _, reader = key
+                            tasks[key] = asyncio.create_task(reader(container, event_queue))
 
+                try:
+                    await asyncio.wait_for(self._stop.wait(), timeout=interval)
+                except asyncio.TimeoutError:
+                    pass
+        finally:
+            for task in tasks.values():
+                task.cancel()
+            await asyncio.gather(*tasks.values(), return_exceptions=True)
+            if self.client is not None:
+                await asyncio.to_thread(self.client.close)
+
+    def stop_monitoring(self):
+        self._stop.set()

@@ -10,6 +10,7 @@ from pathlib import Path
 import yaml
 import os
 from datetime import datetime
+from concurrent.futures import ThreadPoolExecutor
 
 # Add project root to path
 sys.path.insert(0, str(Path(__file__).parent))
@@ -19,20 +20,10 @@ from core.event_queue import EventQueue
 from core.database import Database
 from detection.detector import ThreatDetector
 
-# Setup logging
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
-    handlers=[
-        logging.StreamHandler(),
-        logging.FileHandler(f'agent_{datetime.now().strftime("%Y%m%d_%H%M%S")}.log')
-    ]
-)
-
 logger = logging.getLogger(__name__)
 
 class UnifiedAgent:
-    def __init__(self, config_path: str = 'config/config.yaml'):
+    def __init__(self, config_path: str = str(Path(__file__).parent / 'config/config.yaml')):
         logger.info("Initializing Unified AI Agent...")
         
         # Load configuration
@@ -47,6 +38,9 @@ class UnifiedAgent:
         # State
         self.running = False
         self.tasks = []
+        self._stopped = False
+        # Keep synchronous psycopg2 I/O off the event loop and drain before close.
+        self._writer = ThreadPoolExecutor(max_workers=1, thread_name_prefix="agent-db")
     
     def load_config(self, config_path: str) -> dict:
         """Load configuration from YAML file"""
@@ -56,6 +50,9 @@ class UnifiedAgent:
             
             # Replace environment variables
             config = self._replace_env_vars(config)
+            rules = config['detection']['rules_file']
+            if rules == 'config/detection_rules.yaml':
+                config['detection']['rules_file'] = str(Path(__file__).parent / rules)
             
             logger.info(f"Configuration loaded from {config_path}")
             return config
@@ -109,6 +106,9 @@ class UnifiedAgent:
     
     async def process_single_event(self, event: dict):
         """Process a single event"""
+        await asyncio.get_running_loop().run_in_executor(self._writer, self._persist_event, event)
+
+    def _persist_event(self, event: dict):
         try:
             detections = []
             
@@ -119,7 +119,7 @@ class UnifiedAgent:
                 detections = self.detector.analyze_stats(event)
             
             # Store event in database
-            self.database.insert_event({
+            event_id = self.database.insert_event({
                 'timestamp': event['timestamp'],
                 'student_id': event['student_id'],
                 'container_name': event['container_name'],
@@ -130,19 +130,23 @@ class UnifiedAgent:
                 'data': event
             })
             
+            if event_id is None:
+                logger.error("Skipping detections because the source event was not saved")
+                return
             # Process detections
             for detection in detections:
-                await self.handle_detection(detection)
+                self.handle_detection(detection)
             
         except Exception as e:
             logger.error(f"Error processing event: {e}")
     
-    async def handle_detection(self, detection: dict):
+    def handle_detection(self, detection: dict):
         """Handle a detection"""
         try:
             detection_type = detection['type']
             event = detection['event']
             
+            allow_legacy_scores = self.config.get("scoring", {}).get("trust_log_scores") is True
             if detection_type == 'exploit':
                 # Critical exploit detected
                 logger.warning(
@@ -168,7 +172,7 @@ class UnifiedAgent:
                 })
                 
                 # Award points for exploit
-                if detection.get('points', 0) > 0:
+                if allow_legacy_scores and detection.get('points', 0) > 0:
                     self.database.insert_score({
                         'timestamp': event['timestamp'],
                         'student_id': event['student_id'],
@@ -185,7 +189,10 @@ class UnifiedAgent:
                     )
             
             elif detection_type == 'flag':
-                # Flag captured!
+                if not allow_legacy_scores:
+                    logger.info("Unverified flag-like log entry. No points granted.")
+                    return
+                # Legacy best-effort scoring
                 logger.info(
                     f"🚩 FLAG: {event['student_id']} captured "
                     f"{detection['flag']}"
@@ -271,7 +278,9 @@ class UnifiedAgent:
             
             try:
                 queue_stats = self.event_queue.get_stats()
-                leaderboard = self.database.get_leaderboard(limit=5)
+                leaderboard = await asyncio.get_running_loop().run_in_executor(
+                    self._writer, self.database.get_leaderboard, 5
+                )
                 
                 logger.info("=" * 60)
                 logger.info("📊 AGENT STATISTICS")
@@ -319,7 +328,10 @@ class UnifiedAgent:
     
     async def stop(self):
         """Stop the agent"""
-        logger.info("🛑 Stopping Unified AI Agent...")
+        if self._stopped:
+            return
+        self._stopped = True
+        logger.info("Stopping Unified Agent")
         self.running = False
         self.docker_collector.stop_monitoring()
         
@@ -327,6 +339,8 @@ class UnifiedAgent:
         for task in self.tasks:
             task.cancel()
         
+        await asyncio.gather(*self.tasks, return_exceptions=True)
+        await asyncio.to_thread(self._writer.shutdown, wait=True)
         # Close database
         self.database.close()
         
@@ -336,7 +350,9 @@ def signal_handler(agent):
     """Handle shutdown signals"""
     def handler(signum, frame):
         logger.info(f"Received signal {signum}")
-        asyncio.create_task(agent.stop())
+        agent.running = False
+        for task in agent.tasks:
+            task.cancel()
     return handler
 
 async def main():
@@ -357,5 +373,14 @@ async def main():
         await agent.stop()
 
 if __name__ == '__main__':
+    # Setup logging
+    logging.basicConfig(
+        level=logging.INFO,
+        format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
+        handlers=[
+            logging.StreamHandler(),
+            logging.FileHandler(f'agent_{datetime.now().strftime("%Y%m%d_%H%M%S")}.log')
+        ]
+    )
     asyncio.run(main())
 

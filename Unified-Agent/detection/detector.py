@@ -179,7 +179,7 @@ class ThreatDetector:
                 
                 detections.append(detection)
                 
-                logger.info(f"Flag captured: {flag} by {event['student_id']}")
+                logger.info(f"Flag-like log entry for {event['student_id']}")
         
         return detections
     

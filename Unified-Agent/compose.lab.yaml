@@ -1,0 +1,48 @@
+name: novatech
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: novatech
+      POSTGRES_USER: novatech
+      POSTGRES_PASSWORD: ${LAB_DB_PASSWORD:?Set a random hex LAB_DB_PASSWORD}
+    volumes:
+      - company-data:/var/lib/postgresql/data
+    networks: [database]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "novatech", "-d", "novatech"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+  portal:
+    image: novatech-portal:local
+    build:
+      context: .
+      dockerfile: Dockerfile.lab
+    environment:
+      LAB_PASSWORD: ${LAB_PASSWORD:?Set LAB_PASSWORD}
+      DATABASE_URL: postgresql+psycopg://novatech:${LAB_DB_PASSWORD:?Set a random hex LAB_DB_PASSWORD}@db:5432/novatech
+    depends_on:
+      db:
+        condition: service_healthy
+    networks: [portal, database]
+    ports:
+      - "127.0.0.1:${LAB_PORT:-8765}:8000"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,size=16m
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/health', timeout=2).close()"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+networks:
+  portal: {}
+  database:
+    internal: true
+volumes:
+  company-data:
