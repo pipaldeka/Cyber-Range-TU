@@ -126,3 +126,11 @@ python -m pytest -q
 ```
 
 Tests use a temporary SQLite database and mocked model and Docker responses. Test the live Compose stack separately with the walkthrough above. For an occupied local port, set LAB_PORT before starting Compose and use that port in the browser and tunnel.
+
+## Laptop readiness check
+
+From the repository root run `python3 Unified-Agent/device_check.py` with Python 3.12, or use `py -3.12` in Windows PowerShell. No virtual environment is needed. It queries local libvirt read-only and requests the Ollama tag list on loopback. It does not start guests, change networks, download models or install software. The Docker check only detects the CLI.
+
+Use `--require-kvm` to return a nonzero exit code when device access, libvirt capabilities or the active private network definition are missing. This does not test traffic isolation. Complete the firewall and guest checks above before using the guest pair.
+
+To exercise the decision adapter, append `--probe-model MODEL_TAG` with an exact tag printed by the check. Choose a locally installed model. This sends one synthetic exercise observation to Ollama and reports the selected response and latency. A fallback decision fails this test. The probe affects only this command. Set LAB_OLLAMA_MODEL separately to enable the same model in the standalone portal.
